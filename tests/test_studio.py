@@ -1431,31 +1431,47 @@ def test_le_clavier_suit_la_remise_a_blanc(studio):
 # --- Correctifs complémentaires (bornes d'extrait, dépôt en cours de calcul, garde-fous) ---
 
 
-def test_un_nouveau_depot_remet_debut_et_fin_a_zero_et_verrouille_le_bouton_invalide(studio):
+def test_bornes_d_extrait_coherentes_dans_la_reponse_unique_du_depot(studio):
     g = studio.g
-    bounds = [g["start_num"]._id, g["end_num"]._id]
-    for event_name in ("upload", "clear"):
-        wired = [f for f in g["demo"].fns.values() if (g["upload_file"]._id, event_name) in f.targets]
-        reset_bounds = next(f for f in wired if [c._id for c in f.outputs] == bounds)
-        assert reset_bounds.fn() == (0, 0)
+    # Aucun second événement upload/clear ne doit modifier Début/Fin en parallèle de on_file_uploaded (I1).
+    bounds_ids = {g["start_num"]._id, g["end_num"]._id}
+    parallel = [
+        f for f in g["demo"].fns.values()
+        if any(ident == g["upload_file"]._id and ev in {"upload", "clear"} for ident, ev in f.targets)
+        and bounds_ids & {c._id for c in f.outputs}
+    ]
+    assert parallel == []
 
-    # Si l'extrait demandé dépasse la durée du morceau, le bouton principal est désactivé.
-    bad_upload = upload(studio, tone(studio.tmp / "court.wav", seconds=2), start=120, end=150)
-    assert bad_upload[3]["interactive"] is False
+    # Scénario A : Fin = 30 saisi avant dépôt d'un morceau de 60 s -> l'extrait valide est conservé tel quel.
+    kept = upload(studio, tone(studio.tmp / "long.wav", seconds=60), start=0, end=30)
+    assert "extrait 0 s → 30 s" in kept[2] and kept[3]["interactive"] is True
+    assert kept[5] == g["gr"].skip() and kept[6] == g["gr"].skip()
+
+    # Scénario B : Début = 60, Fin = 90 hérités d'un ancien morceau -> sur un morceau de 2 s,
+    # la même réponse remet Début/Fin à (0, 0), affiche « Prêt à traiter » et garde le bouton actif (ainsi qu'au rechargement).
+    reset_short = upload(studio, tone(studio.tmp / "court.wav", seconds=2), start=60, end=90)
+    assert "Prêt à traiter" in reset_short[2] and reset_short[3]["interactive"] is True
+    assert (reset_short[5], reset_short[6]) == (0, 0)
+    delivered(studio, by_name(studio, "on_file_uploaded"), reset_short)
+    page = restored(studio)
+    assert page[g["run_btn"]._id]["interactive"] is True and "Prêt à traiter" in page[g["estimate_md"]._id]
+
+    # Retirer le fichier remet aussi Début et Fin à (0, 0) dans la même réponse.
+    cleared = upload(studio, None, start=10, end=20)
+    assert cleared[3]["interactive"] is False and (cleared[5], cleared[6]) == (0, 0)
 
     # Après chargement valide, vider la sélection sur mesure ou saisir des bornes inversées désactive le bouton,
     # puis revenir à un réglage valide le réactive.
-    good_upload = upload(studio, tone(studio.tmp / "court.wav", seconds=3), start=0, end=0)
-    assert good_upload[3]["interactive"] is True
+    upload(studio, tone(studio.tmp / "court.wav", seconds=2))
     _, _, btn = g["on_preset_change"]("Choisir mes instruments sur mesure", [], MODEL, 0.5, 0, 0)
     assert btn["interactive"] is False
     _, btn_bad_end = g["update_estimate"](ISOLATE, [], MODEL, 0.5, 2, 1)
     assert btn_bad_end["interactive"] is False
-    _, btn_ok = g["update_estimate"](ISOLATE, [], MODEL, 0.5, 0, 2)
+    _, btn_ok = g["update_estimate"](ISOLATE, [], MODEL, 0.5, 0, 1)
     assert btn_ok["interactive"] is True
 
 
-def test_depot_pendant_un_calcul_precise_le_morceau_termine(studio):
+def test_depot_ou_retrait_pendant_un_calcul_adapte_le_message_et_garde_les_pistes(studio):
     upload(studio, tone(studio.tmp / "premier.wav"))
     real = studio.g["separate_low_vram"]
 
@@ -1467,6 +1483,36 @@ def test_depot_pendant_un_calcul_precise_le_morceau_termine(studio):
     separate(studio)
     text = studio.g["JOB"]["text"]
     assert "Terminé" in text and "premier" in text and "nouveau fichier" in text
+
+    # Si le fichier a seulement été retiré pendant le calcul, ne pas parler de « nouveau fichier déposé ».
+    upload(studio, tone(studio.tmp / "troisieme.wav"))
+    studio.g["separate_low_vram"] = lambda *a, **k: [upload(studio, None), real(*a, **k)][1]
+    separate(studio)
+    text_cleared = studio.g["JOB"]["text"]
+    assert "Terminé" in text_cleared and "troisieme" in text_cleared and "nouveau fichier" not in text_cleared
+
+
+def test_copie_drive_retrouvee_au_rechargement_et_export_avec_delai_maximal(studio):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    separate(studio)
+    msg = studio.g["run_save_drive"](MP3, True, False, "Musique")
+    assert "Copié dans votre Google Drive" in msg and "Copié dans votre Google Drive" in str(studio.g["restore_page"]())
+
+    real = subprocess.run
+    timeouts = []
+
+    def check_timeout(cmd, *args, timeout=None, **kwargs):
+        if cmd[0] == "ffmpeg":
+            timeouts.append(timeout)
+        return real(cmd, *args, timeout=timeout, **kwargs)
+
+    studio.g["subprocess"] = types.SimpleNamespace(
+        run=check_timeout, CalledProcessError=subprocess.CalledProcessError, TimeoutExpired=subprocess.TimeoutExpired
+    )
+    studio.g["save_track_file"](studio.tmp / "exp", "piste", torch.ones((2, 4410)) * 0.1, 44100, "MP3", True)
+    assert timeouts and all(t and t > 0 for t in timeouts)
+    intro = "".join(json.loads(NOTEBOOK.read_text(encoding="utf-8"))["cells"][0]["source"])
+    assert "CC BY-NC 4.0" in intro
 
 
 @pytest.mark.parametrize(
