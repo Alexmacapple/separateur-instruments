@@ -15,10 +15,29 @@ Il faut un compte Google. Rien ne s'installe sur l'ordinateur.
 
 ## Séparer un morceau
 
-1. Cliquer sur **▶**, à gauche de la cellule, et patienter une à deux minutes. L'atelier s'affiche dans la page.
-2. Déposer un morceau et choisir ce que l'on veut entendre.
-3. Lancer le calcul, puis télécharger les pistes : elles sont effacées à la fermeture de la session.
-4. Pour passer à un autre morceau, cliquer sur **Tout remettre à blanc**, en bas de l'atelier.
+Cliquer d'abord sur **▶**, à gauche de la cellule, et patienter une à deux minutes. L'atelier s'affiche dans la page.
+
+### 1. Déposer un morceau
+
+<img src="docs/images/etape-1-deposer.png" width="600" alt="Étape 1 de l'atelier : le fichier morceau-exemple.wav est déposé, l'atelier indique « Fichier prêt », 12 secondes, et propose un lecteur pour écouter l'original.">
+
+### 2. Choisir ce que l'on veut entendre
+
+<img src="docs/images/etape-2-choisir.png" width="600" alt="Étape 2 de l'atelier : six objectifs, dont isoler la guitare, isoler la voix, créer un playback et extraire les 12 instruments, puis le choix du modèle et les champs Début et Fin en secondes.">
+
+Cliquer ensuite sur **Séparer mon morceau**. Chaque choix est expliqué dans le [guide des options](docs/guide.md).
+
+### 3. Écouter les pistes
+
+<img src="docs/images/etape-3-ecouter.png" width="600" alt="Étape 3 de l'atelier : une carte par piste, ici Percussions mélodiques et Basse, avec l'indication « piste principale », la forme du son et un lecteur.">
+
+### 4. Télécharger
+
+<img src="docs/images/etape-4-telecharger.png" width="600" alt="Étape 4 de l'atelier : choix du format MP3, WAV ou FLAC, trois cases cochées d'office, et les boutons « Préparer les fichiers à télécharger » et « Enregistrer dans mon Google Drive ».">
+
+Les pistes sont effacées à la fermeture de la session. Pour passer à un autre morceau, cliquer sur **Tout remettre à blanc**, en bas de l'atelier.
+
+*Captures réalisées hors de Colab, avec le modèle S et un court morceau fabriqué pour l'exemple.*
 
 À la fin, choisir **Exécution → Déconnecter et supprimer l'environnement d'exécution** pour ne plus consommer d'unités Colab.
 
