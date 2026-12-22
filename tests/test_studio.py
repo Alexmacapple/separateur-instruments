@@ -7,7 +7,9 @@ ni la tenue en VRAM : ces points se mesurent dans Colab.
 
 import asyncio
 import hashlib
+import importlib.metadata
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -66,12 +68,14 @@ def load_source(source, path, scope=None):
 @pytest.fixture
 def studio(tmp_path, monkeypatch, tiny_model):
     source = cell_source().replace("autoriser_cpu = False", "autoriser_cpu = True")
-    source = source.split("# --- Démarrage ---")[0].split("gr.close_all()")[0]
+    source = source.split("# --- Démarrage ---")[0]
     source = source.replace("/content/", f"{tmp_path}/content/")
     drive_root = tmp_path / "content/drive/MyDrive"
     drive_root.mkdir(parents=True)
     colab = types.ModuleType("google.colab")
     colab.drive = types.SimpleNamespace(mount=lambda *_a, **_k: None)
+    for name in ("GRADIO_TEMP_DIR", "GRADIO_ANALYTICS_ENABLED", "HF_HUB_DISABLE_TELEMETRY"):
+        monkeypatch.setenv(name, "")  # la cellule les écrit ; pytest les rend ensuite
     monkeypatch.setitem(sys.modules, "google.colab", colab)
     monkeypatch.setitem(sys.modules, "google.colab.drive", colab.drive)
     scope = load_source(source, tmp_path / "studio.py")
@@ -99,12 +103,12 @@ def tone(path, sr=44100, seconds=1.0, freq=440, channels=2):
     return str(path)
 
 
-def upload(s, path, start=0, end=0, sr_mode=KEEP_SR):
-    return s.g["on_file_uploaded"](path, sr_mode, ISOLATE, [], MODEL, 0.5, start, end)
+def upload(s, path, start=0, end=0):
+    return s.g["on_file_uploaded"](path, ISOLATE, [], MODEL, 0.5, start, end)
 
 
-def separate(s, preset=ISOLATE, start=0, end=0):
-    s.g["run_separation"](preset, [], MODEL, "", True, 0.5, 1, True, "float32", start, end)
+def separate(s, preset=ISOLATE, start=0, end=0, sr_mode=KEEP_SR, low_vram=True):
+    s.g["run_separation"](preset, [], MODEL, "", True, 0.5, 1, low_vram, "float32", start, end, sr_mode)
 
 
 def audio_files(folder):
@@ -254,17 +258,21 @@ def test_video_a_deux_pistes_audio_utilise_la_premiere(studio):
     assert abs(peak - 440) < 5
 
 
-def test_frequence_modifiee_apres_le_depot_est_prise_en_compte(studio):
-    config = studio.g["demo"].config
-    sr_id = next(
-        c["id"]
-        for c in config["components"]
-        if c["props"].get("label") == "Fréquence d'échantillonnage"
-    )
-    assert any(
-        (sr_id, "change") in [tuple(t) for t in d["targets"]]
-        for d in config["dependencies"]
-    )
+@pytest.mark.parametrize("reloaded", [True, False])
+def test_changer_la_frequence_garde_le_morceau_et_les_pistes(studio, reloaded):
+    """Après un rechargement, le champ de dépôt est vide : rien de ce qui en dépend ne doit s'exécuter."""
+    g, path = studio.g, tone(studio.tmp / "a.wav")
+    upload(studio, path)
+    separate(studio)
+    for event in [f for f in g["demo"].fns.values() if (g["sr_dropdown"]._id, "change") in f.targets]:
+        event.fn(*[{g["upload_file"]._id: None if reloaded else path, g["sr_dropdown"]._id: "48000 Hz"}.get(c._id, c.value) for c in event.inputs])
+    assert g["STUDIO_STATE"]["source_wav"] and list(g["STUDIO_STATE"]["tracks"]) == ["ac_guitar"]
+
+
+def test_le_bouton_de_calcul_transmet_la_frequence(studio):
+    g = studio.g
+    start = next(f for f in g["demo"].fns.values() if (g["run_btn"]._id, "click") in f.targets)
+    assert start.inputs[-1] is g["sr_dropdown"]
 
 
 @pytest.mark.parametrize("start,end", [(50, 20), (180, 240), (200, 0)])
@@ -323,7 +331,7 @@ def test_le_message_d_erreur_arrive_dans_la_page(studio, name, args, expected):
 
 
 def start_and_wait(s, on_poll=lambda text: None):
-    s.g["start_separation"](ISOLATE, [], MODEL, "", True, 0.5, 1, True, "float32", 0, 0)
+    s.g["start_separation"](ISOLATE, [], MODEL, "", True, 0.5, 1, True, "float32", 0, 0, KEEP_SR)
     for _ in range(3000):
         text, timer, stop, *updates = s.g["poll_job"]()
         assert stop.visible is timer.active  # bouton d'arrêt présent seulement pendant un calcul
@@ -448,7 +456,13 @@ def test_remettre_a_blanc_est_refuse_pendant_un_calcul(studio):
 
 def test_remettre_a_blanc_rend_les_reglages_de_depart(studio):
     fields = studio.g["RESET_FIELDS"]
+    upload(studio, tone(studio.tmp / "a.wav"))
     updates = studio.g["reset_page"]()
+    page = {c._id: u for c, u in zip(studio.g["RESET_OUTPUTS"], updates, strict=True)}
+    assert page[studio.g["file_summary"]._id] == studio.g["EMPTY_SUMMARY"]
+    assert page[studio.g["orig_player"]._id]["visible"] is False
+    assert page[studio.g["run_btn"]._id]["interactive"] is False
+    assert "Prêt à traiter" not in page[studio.g["estimate_md"]._id]
     values = {c.label: u["value"] for c, u in zip(fields, updates, strict=False)}
     assert values["Objectif"] == ISOLATE
     assert values["Modèle"] == studio.g["modele_au_demarrage"]
@@ -515,7 +529,7 @@ def test_mode_economie_identique_au_moteur_de_meta(studio, tiny_model, sr):
 
 
 def test_dependance_deformer_et_poids_epingles():
-    assert re.search(r"DeFormer\.git@[0-9a-f]{40}", cell_source())
+    assert re.search(r'DEFORMER_COMMIT = "[0-9a-f]{40}"', cell_source()) and "DeFormer.git@{DEFORMER_COMMIT}" in cell_source()
     assert re.search(r'"gradio", "\d+\.\d+\.\d+"', cell_source())
     assert re.search(r'HF_REVISION = "[0-9a-f]{40}"', cell_source())
 
@@ -550,7 +564,7 @@ def test_un_son_invalide_en_mode_auto_est_recalcule_en_float32(studio):
         return real(sep, wav, sr, stems, precision, **kwargs)
 
     studio.g["separate_low_vram"] = flaky
-    studio.g["run_separation"](ISOLATE, [], MODEL, "", True, 0.5, 1, True, "auto", 0, 0)
+    studio.g["run_separation"](ISOLATE, [], MODEL, "", True, 0.5, 1, True, "auto", 0, 0, KEEP_SR)
     assert len(seen) == 2 and seen[1] == "float32"
     assert studio.g["STUDIO_STATE"]["tracks"]
 
@@ -708,7 +722,7 @@ def test_un_nouveau_depot_ne_laisse_pas_reapparaitre_les_anciennes_pistes(studio
 def test_arret_demande_des_le_lancement_est_respecte(studio):
     upload(studio, tone(studio.tmp / "a.wav"))
     g = studio.g
-    g["start_separation"](ISOLATE, [], MODEL, "", True, 0.5, 1, True, "float32", 0, 0)
+    g["start_separation"](ISOLATE, [], MODEL, "", True, 0.5, 1, True, "float32", 0, 0, KEEP_SR)
     g["request_stop"]()
     deadline = time.time() + 20
     while g["JOB"]["running"] and time.time() < deadline:
@@ -728,7 +742,7 @@ def test_relancer_la_cellule_arrete_le_calcul_et_coupe_le_lien_public(studio):
             progress_cb(0.1)
 
     g["separate_low_vram"] = endless
-    g["start_separation"](ISOLATE, [], MODEL, "", True, 0.5, 1, True, "float32", 0, 0)
+    g["start_separation"](ISOLATE, [], MODEL, "", True, 0.5, 1, True, "float32", 0, 0, KEEP_SR)
     assert entered.wait(10)
     g["close_public_links"] = lambda: order.append("coupé")
     head = cell_source().split("import contextlib")[0]
@@ -820,10 +834,17 @@ def test_ecoute_impossible_garde_les_pistes_affichees(studio):
     assert list(studio.g["STUDIO_STATE"]["tracks"]) == ["ac_guitar"] and played.exists()
 
 
-@pytest.mark.parametrize("public", [True, False])
-def test_demarrage_mot_de_passe_en_public_seulement(studio, monkeypatch, public):
+@pytest.mark.parametrize(("public", "link"), [(True, True), (True, False), (False, False)])
+def test_demarrage_mot_de_passe_en_public_seulement(studio, monkeypatch, capsys, public, link):
     launched = {}
-    monkeypatch.setattr(studio.g["gr"].Blocks, "launch", lambda _self, **kwargs: launched.update(kwargs))
+    real = inspect.signature(studio.g["gr"].Blocks.launch)
+
+    def launch(_self, **kwargs):
+        real.bind(_self, **kwargs)  # refuse un paramètre inconnu de Gradio
+        launched.update(kwargs)
+        return None, "http://127.0.0.1:7860", "https://lien.exemple" if link else None
+
+    monkeypatch.setattr(studio.g["gr"].Blocks, "launch", launch)
     output = types.ModuleType("google.colab.output")
     output.eval_js = lambda *_a, **_k: "https://proxy.exemple/"
     monkeypatch.setitem(sys.modules, "google.colab.output", output)
@@ -835,8 +856,6 @@ def test_demarrage_mot_de_passe_en_public_seulement(studio, monkeypatch, public)
     source = source.replace("/content/", f"{studio.tmp}/content/")
     source = source.replace("partager_par_lien_public = False", f"partager_par_lien_public = {public}")
     source = source.replace('ensure_model(modele_au_demarrage, "", True)', "pass")
-    # Le lancement passe par la signature réelle de Gradio, que le remplaçant ne porte pas.
-    source = source.replace("inspect.signature(demo.launch).parameters", '{"theme": 1, "css": 1}')
     load_source(source, studio.tmp / "demarrage.py")
     assert launched["share"] is public
     assert launched["run_history"] is False and launched["max_file_size"]
@@ -845,6 +864,9 @@ def test_demarrage_mot_de_passe_en_public_seulement(studio, monkeypatch, public)
     if public:
         user, password = launched["auth"]
         assert user == "studio" and len(password) >= 12
+        text = capsys.readouterr().out
+        assert (password in text and "https://lien.exemple" in text) is link
+        assert ("n'a pas pu être créé" in text) is not link
     else:
         assert "auth" not in launched
 
@@ -885,7 +907,7 @@ def test_cases_d_export_changent_les_fichiers(studio):
     upload(studio, tone(studio.tmp / "a.wav"))
     loud, silent = torch.full((2, 44100), 2.0), torch.zeros(2, 44100)
     studio.g["separate_low_vram"] = lambda *_a, **_k: {"vocals": loud, "bass": silent}
-    studio.g["run_separation"]("Choisir mes instruments sur mesure", ["Voix", "Basse"], MODEL, "", True, 0.5, 1, True, "float32", 0, 0)
+    studio.g["run_separation"]("Choisir mes instruments sur mesure", ["Voix", "Basse"], MODEL, "", True, 0.5, 1, True, "float32", 0, 0, KEEP_SR)
     raw = next(f for f in studio.g["EXPORT_FORMATS"] if "32-bit" in f)
 
     def export(clip, active):
@@ -898,8 +920,11 @@ def test_cases_d_export_changent_les_fichiers(studio):
 
 
 def test_frequence_demandee_est_appliquee(studio):
-    upload(studio, tone(studio.tmp / "a.wav"), sr_mode="48000 Hz")
-    assert sf.info(studio.g["STUDIO_STATE"]["source_wav"]).samplerate == 48000
+    upload(studio, tone(studio.tmp / "a.wav", seconds=3))
+    separate(studio, start=1, end=2, sr_mode="48000 Hz")
+    name = studio.g["run_export"](WAV, True, False, False)[0]["value"][0]
+    assert sf.info(name).samplerate == 48000 and sf.info(name).frames == 48000
+    assert len(list(studio.g["STUDIO_STATE"]["source_wav"].parent.glob("*.wav"))) == 1  # pas de copie oubliée
 
 
 def test_deux_lancements_simultanes_un_seul_calcul(studio):
@@ -951,7 +976,7 @@ def test_l_en_tete_n_annonce_pas_de_gpu_sur_processeur(studio):
 def test_arret_et_progression_sans_le_mode_economie(studio):
     upload(studio, tone(studio.tmp / "a.wav", seconds=40))
     g, seen = studio.g, []
-    g["start_separation"](ISOLATE, [], MODEL, "", True, 0.5, 1, False, "auto", 0, 0)
+    g["start_separation"](ISOLATE, [], MODEL, "", True, 0.5, 1, False, "auto", 0, 0, KEEP_SR)
     deadline = time.time() + 30
     while g["JOB"]["running"] and time.time() < deadline:
         seen.append(g["JOB"]["text"])
@@ -995,7 +1020,9 @@ def test_un_nouveau_depot_efface_les_anciens_fichiers(studio):
     old = [d for d in (*(work / "uploads").iterdir(), *(work / "exports").iterdir())]
     assert len(old) == 2
     for d in old:
-        os.utime(d, (time.time() - 3600,) * 2)
+        for item in (*d.iterdir(), d):
+            os.utime(item, (time.time() - 3600,) * 2)
+    os.utime(recent.parent, (time.time() - 3600,) * 2)  # Gradio ressert un fichier sans toucher à son dossier
     upload(studio, tone(studio.tmp / "b.wav"))
     assert not any(d.exists() for d in old) and recent.exists()
     assert studio.g["STUDIO_STATE"]["source_wav"].exists()
@@ -1081,7 +1108,7 @@ def test_extrait_trop_court_dit_la_vraie_cause(studio):
 def test_erreur_au_depot_expliquee_dans_la_page(studio):
     studio.g["probe_audio"] = lambda _p: 1 / 0
     wired = by_name(studio, "on_file_uploaded")
-    result = wired.fn("x.wav", KEEP_SR, ISOLATE, [], MODEL, 0.5, 0, 0)
+    result = wired.fn("x.wav", ISOLATE, [], MODEL, 0.5, 0, 0)
     assert len(result) == len(wired.outputs) and "erreur inattendue" in result[0]
 
 
@@ -1116,3 +1143,286 @@ def test_autorisation_drive_refusee_n_empeche_pas_l_atelier(studio, capsys):
     studio.g["mount_drive"]()
     text = capsys.readouterr().out
     assert "Google Drive n'est pas connecté" in text and "relancez la cellule" in text
+    assert "credential propagation was unsuccessful" in text  # la vraie cause reste lisible
+
+
+# --- Second audit ShipGuard ---------------------------------------------------------
+
+
+def test_relancer_libere_les_anciennes_pistes_si_la_memoire_manque(studio):
+    upload(studio, tone(studio.tmp / "a.wav", seconds=20))
+    separate(studio)
+    g = studio.g
+    # Assez pour ce calcul une fois les anciennes pistes libérées, pas avant.
+    g["free_memory"] = lambda: 25_000_000 if g["STUDIO_STATE"]["tracks"] else 40_000_000
+    separate(studio)
+    assert list(g["STUDIO_STATE"]["tracks"]) == ["ac_guitar"]
+
+
+def test_calcul_impossible_ne_sacrifie_pas_les_pistes(studio):
+    upload(studio, tone(studio.tmp / "a.wav", seconds=20))
+    separate(studio)
+    studio.g["free_memory"] = lambda: 1_000_000
+    with pytest.raises(studio.g["gr"].Error, match="Début et Fin"):
+        separate(studio, ALL_STEMS)
+    assert list(studio.g["STUDIO_STATE"]["tracks"]) == ["ac_guitar"]
+
+
+@pytest.mark.parametrize(("step", "kept"), [("ensure_model", True), ("separate_low_vram", False)])
+def test_les_pistes_ne_sont_liberees_qu_au_dernier_moment(studio, step, kept):
+    g = studio.g
+    upload(studio, tone(studio.tmp / "a.wav", seconds=20))
+    start_and_wait(studio)
+    g["free_memory"] = lambda: 25_000_000 if g["STUDIO_STATE"]["tracks"] else 40_000_000
+    g[step] = lambda *_a, **_k: 1 / 0
+    with pytest.raises((g["gr"].Error, ZeroDivisionError)):
+        separate(studio)
+    assert bool(g["STUDIO_STATE"]["tracks"]) is kept
+    assert g["poll_job"]()[3].get("visible") is (None if kept else False)  # la page ne propose pas de pistes perdues
+
+
+def test_dossier_de_depot_impossible_ne_bloque_pas_l_atelier(studio, monkeypatch):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    with monkeypatch.context() as m:
+        m.setattr(studio.g["tempfile"], "mkdtemp", lambda *_a, **_k: (_ for _ in ()).throw(OSError("disque plein")))
+        with pytest.raises(OSError, match="disque"):
+            upload(studio, tone(studio.tmp / "b.wav"))
+    assert studio.g["STUDIO_STATE"]["upload"] is None
+    separate(studio)
+
+
+def test_debut_minuscule_avec_changement_de_frequence(studio):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    separate(studio, start=1e-5, sr_mode="48000 Hz")
+    assert studio.g["STUDIO_STATE"]["tracks_sr"] == 48000
+
+
+@pytest.mark.parametrize("low_vram", [True, False])
+def test_arret_pendant_la_derniere_fenetre_est_respecte(studio, low_vram):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    name = "separate_low_vram" if low_vram else "separate_native"
+    real = studio.g[name]
+    studio.g[name] = lambda *a, **k: [real(*a, **k), studio.g["request_stop"]()][0]
+    with pytest.raises(studio.g["gr"].Error, match="arrêté"):
+        separate(studio, low_vram=low_vram)
+
+
+def test_fichier_disparu_pendant_le_nettoyage(studio):
+    broken = Path(os.environ["GRADIO_TEMP_DIR"]) / "abc/disparu.wav"
+    broken.parent.mkdir(parents=True)
+    broken.symlink_to(studio.tmp / "absent.wav")
+    assert "Fichier prêt" in upload(studio, tone(studio.tmp / "a.wav"))[0]
+
+
+def test_depot_a_la_fin_du_calcul_ne_laisse_pas_de_pistes_fantomes(studio):
+    """Un dépôt arrive à chaque écriture de l'état : pistes affichées et pistes exportables vont ensemble."""
+    g, other = studio.g, tone(studio.tmp / "b.wav")
+    upload(studio, tone(studio.tmp / "a.wav"))
+    threads = []
+
+    class State(dict):
+        def update(self, *args, **kwargs):
+            super().update(*args, **kwargs)
+            if kwargs.get("tracks") and not threads:
+                threads.append(threading.Thread(target=upload, args=(studio, other)))
+                threads[0].start()
+                time.sleep(0.3)
+
+    g["STUDIO_STATE"] = State(g["STUDIO_STATE"])
+    separate(studio)
+    threads[0].join()
+    assert not g["STUDIO_STATE"]["tracks"] and not g["STUDIO_STATE"]["tracks_view"] and not g["JOB"]["result"]
+
+
+@pytest.mark.parametrize("answer", [None, TimeoutError("délai")])
+def test_colab_muet_explique_quoi_faire(studio, monkeypatch, answer):
+    def eval_js(*_a, **_k):
+        if answer:
+            raise answer
+
+    output = types.ModuleType("google.colab.output")
+    output.eval_js = eval_js
+    monkeypatch.setitem(sys.modules, "google.colab.output", output)
+    with pytest.raises(RuntimeError, match="relancez la cellule"):
+        studio.g["colab_root_path"](7860)
+
+
+def test_l_original_s_ecoute_en_mp3(studio):
+    player = upload(studio, tone(studio.tmp / "a.wav", seconds=3))[1]
+    assert player["value"].endswith(".mp3") and sf.info(player["value"]).duration == pytest.approx(3, abs=0.1)
+
+
+def test_arret_demande_reste_affiche_puis_devient_inutile(studio):
+    g = studio.g
+    g["JOB"].update(running=True, text="Préparation du modèle")
+    assert "Arrêt demandé" in g["request_stop"]() and "Arrêt demandé" in g["poll_job"]()[0]
+    g["STOP_REQUESTED"].clear()
+    g["JOB"].update(computed=True, text="Préparation des lecteurs")
+    assert "déjà terminé" in g["request_stop"]() and "lecteurs" in g["poll_job"]()[0]
+
+
+def test_un_arret_trop_tardif_ne_perd_pas_les_pistes(studio):
+    g, answers, real = studio.g, [], studio.g["save_tracks"]
+    upload(studio, tone(studio.tmp / "a.wav"))
+    g["save_tracks"] = lambda *a, **k: answers.append(g["request_stop"]()) or real(*a, **k)
+    assert "Terminé" in start_and_wait(studio)[0]
+    assert "déjà terminé" in answers[0] and g["STUDIO_STATE"]["tracks"]
+
+
+def test_effacer_le_fichier_efface_aussi_le_message(studio):
+    g = studio.g
+    events = {event for f in g["demo"].fns.values() if g["run_status"] in f.outputs for ident, event in f.targets if ident == g["upload_file"]._id}
+    assert events == {"upload", "clear"}
+
+
+def test_remise_a_blanc_pendant_un_depot(studio):
+    g, real = studio.g, studio.g["probe_audio"]
+
+    def probe(path):
+        g["reset_workspace"]()
+        return real(path)
+
+    g["probe_audio"] = probe
+    result = upload(studio, tone(studio.tmp / "a.wav"))
+    assert "Fichier prêt" not in str(result[0]) and g["STUDIO_STATE"]["source_wav"] is None
+
+
+def test_fil_de_calcul_impossible_a_lancer(studio, monkeypatch):
+    def refuse(_self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    with pytest.raises(studio.g["gr"].Error, match="relancez la cellule"):
+        studio.g["start_separation"]()
+    assert not studio.g["JOB"]["running"]
+
+
+def test_relance_ferme_l_ancien_atelier_puis_attend_ses_exports(studio, monkeypatch):
+    header = cell_source().split("import contextlib")[0]
+    steps = []
+    lock = types.SimpleNamespace(acquire=lambda timeout: steps.append("export") or True, release=lambda: steps.append("libre"))
+    old = {"gr": types.SimpleNamespace(close_all=lambda: steps.append("fermé")), "close_public_links": lambda: steps.append("lien"),
+           "JOB": {"running": False}, "FILES_LOCK": lock}
+    exec(compile(header, "entete", "exec"), old)  # noqa: S102
+    assert steps == ["lien", "fermé", "export", "libre"]
+
+
+def test_modele_deja_verifie_n_est_pas_recharge(studio, tiny_model):
+    scope, loaded = real_ensure_model(studio), []
+    scope.update(hf_hub_download=lambda *_a, **_k: "m.pt", verify_sha256=lambda *_a: "vérifiée",
+                 load_model=lambda *_a, **_k: loaded.append(1) or tiny_model)
+    for check in (False, True, False, True):
+        scope["ensure_model"](MODEL, "", check)
+    assert len(loaded) == 2  # le premier n'avait pas été vérifié
+
+
+@pytest.mark.parametrize(("low_vram", "advice"), [(True, "float32"), (False, "économie de mémoire")])
+def test_son_invalide_donne_un_conseil_utile(studio, low_vram, advice):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    bad = {"ac_guitar": torch.full((2, 44100), float("nan"))}
+    studio.g["separate_low_vram"] = studio.g["separate_native"] = lambda *_a, **_k: bad
+    with pytest.raises(studio.g["gr"].Error, match=advice):
+        separate(studio, low_vram=low_vram)
+
+
+@pytest.mark.parametrize(("stderr", "expected"), [("No space left on device", "disque"), ("Invalid data", "abîmé")])
+def test_echec_de_conversion_dit_la_cause_et_ne_laisse_rien(studio, capsys, stderr, expected):
+    path, real = tone(studio.tmp / "a.wav"), subprocess.run
+
+    def broken(cmd, *args, **kwargs):
+        if cmd[0] == "ffmpeg":
+            raise subprocess.CalledProcessError(1, cmd, stderr=stderr)
+        return real(cmd, *args, **kwargs)
+
+    studio.g["subprocess"] = types.SimpleNamespace(
+        run=broken, CalledProcessError=subprocess.CalledProcessError, TimeoutExpired=subprocess.TimeoutExpired
+    )
+    assert expected in upload(studio, path)[0]
+    assert stderr in capsys.readouterr().out
+    assert list((studio.tmp / "content/deformer_studio/uploads").iterdir()) == []
+
+
+def test_un_ancien_depot_illisible_ne_remplace_pas_le_nouveau(studio):
+    g, real = studio.g, studio.g["probe_audio"]
+    good = tone(studio.tmp / "b.wav")
+
+    def slow(path):
+        if path.name != "a.txt":
+            return real(path)
+        upload(studio, good)
+        return False, 0, 0.0
+
+    g["probe_audio"] = slow
+    assert "Aucune piste" not in str(upload(studio, str(studio.tmp / "a.txt"))[0])
+    assert g["STUDIO_STATE"]["source_label"] == "b"
+
+
+def test_calcul_demande_pendant_la_conversion_dit_d_attendre(studio):
+    g, seen, real = studio.g, [], studio.g["probe_audio"]
+
+    def probe(path):
+        with pytest.raises(g["gr"].Error, match="en préparation"):
+            separate(studio)
+        seen.append(g["restore_page"]())
+        return real(path)
+
+    g["probe_audio"] = probe
+    upload(studio, tone(studio.tmp / "a.wav"))
+    assert "en cours de préparation" in str(seen[0])
+    separate(studio)  # possible dès que le fichier est prêt
+
+
+def test_debut_ou_fin_negatif_refuse_en_francais(studio):
+    for start, end in ((-5, 0), (0, -5)):
+        with pytest.raises(ValueError, match="négatif"):
+            studio.g["resolve_extract"](180, start, end)
+    assert all(studio.g[n].minimum is None for n in ("start_num", "end_num"))
+
+
+def test_mix_refuse_une_piste_disparue(studio):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    separate(studio)
+    with pytest.raises(studio.g["gr"].Error, match="Rechargez la page"):
+        studio.g["run_custom_mix"]("Additionner les pistes sélectionnées", ["Guitare acoustique / Ukulélé", "Voix"], "x")
+
+
+def test_raccourci_de_dossier_drive_accepte(studio):
+    target = studio.drive.parent / ".shortcut-targets-by-id/123/Musique"
+    target.mkdir(parents=True)
+    (studio.drive / "Musique").symlink_to(target)
+    (studio.drive / "Dehors").symlink_to(studio.tmp)
+    upload(studio, tone(studio.tmp / "a.wav"))
+    separate(studio)
+    assert "Musique" in studio.g["run_save_drive"](MP3, True, False, "Musique")
+    assert len(audio_files(target)) == 1
+    with pytest.raises(studio.g["gr"].Error, match="dossier"):
+        studio.g["run_save_drive"](MP3, True, False, "Dehors")
+
+
+def test_lecteurs_sans_bouton_partager(studio):
+    players = [c for c in studio.g["demo"].blocks.values() if type(c).__name__ == "Audio"]
+    assert len(players) > 13 and all(c.buttons == ["download"] for c in players)
+
+
+def test_page_rechargee_retrouve_export_et_mix(studio):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    separate(studio)
+    files = studio.g["run_export"](MP3, True, False, False)[0]["value"]
+    mix = studio.g["run_custom_mix"]("Additionner les pistes sélectionnées", ["Guitare acoustique / Ukulélé"], "x")[2]["value"]
+    page = str(studio.g["restore_page"]())
+    assert files[0] in page and mix in page and "Export prêt" in page and "Mix prêt" in page
+
+
+def test_autre_version_de_deformer_refusee(studio, monkeypatch):
+    g = studio.g
+    for commit, ok in ((g["DEFORMER_COMMIT"], True), ("0" * 40, False)):
+        dist = types.SimpleNamespace(read_text=lambda _n, c=commit: json.dumps({"vcs_info": {"commit_id": c}}))
+        monkeypatch.setattr(importlib.metadata, "distribution", lambda _n, d=dist: d)
+        assert g["other_deformer"]() is not ok
+
+
+def test_le_clavier_suit_la_remise_a_blanc(studio):
+    scripts = [f.js for f in studio.g["demo"].fns.values() if f.js]
+    ids = {c.elem_id for c in studio.g["demo"].blocks.values() if getattr(c, "elem_id", None)}
+    wanted = set(re.findall(r'getElementById\("([^"]+)"\)', " ".join(map(str, scripts))))
+    assert wanted == {"remise-a-blanc", "remise-oui"} and wanted <= ids

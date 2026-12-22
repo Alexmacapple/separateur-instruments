@@ -34,7 +34,7 @@ Ces choix se font au-dessus de l'atelier, avant de cliquer sur **▶**. Pour en 
 
 - **modele_au_demarrage** : modèle préparé au lancement. On peut en changer ensuite dans l'atelier.
 - **connecter_google_drive** : à cocher pour enregistrer ses pistes dans son Drive. Google demande une autorisation d'accès au Drive. Si elle est refusée, l'atelier s'ouvre quand même, sans l'enregistrement dans le Drive.
-- **partager_par_lien_public** : crée une adresse et un mot de passe pour ouvrir l'atelier à quelqu'un. Tous les invités voient les mêmes pistes. Le Drive et le modèle personnalisé sont alors désactivés, même si **connecter_google_drive** est coché. Pour couper le lien, décocher la case et relancer la cellule.
+- **partager_par_lien_public** : crée une adresse et un mot de passe pour ouvrir l'atelier à quelqu'un. Tous les invités voient les mêmes pistes. Le Drive et le modèle personnalisé sont alors désactivés, même si **connecter_google_drive** est coché. Pour couper le lien, décocher la case et relancer la cellule. Ne pas partager le notebook tant que le lien est ouvert : le mot de passe s'affiche sous la cellule.
 
 ## Choisir un objectif
 
@@ -57,7 +57,7 @@ Extraire 12 pistes demande environ 40 % de temps de plus qu'une seule avec le mo
 
 Ils peuvent rester tels quels.
 
-- **Fréquence d'échantillonnage** : celle du fichier d'office. À changer seulement si un logiciel exige 44 100 ou 48 000 Hz.
+- **Fréquence d'échantillonnage** : celle du fichier d'office. À changer seulement si un logiciel exige 44 100 ou 48 000 Hz. Le changement s'applique au prochain calcul ; les pistes déjà affichées restent telles quelles.
 - **Recouvrement des fenêtres** (`0,50`) : part commune à deux passages voisins. Plus bas, le calcul est plus rapide, mais les raccords peuvent s'entendre. À `0,75`, il dure environ deux fois plus longtemps.
 - **Fenêtres en parallèle** (`1`) : nombre de passages calculés ensemble. Une valeur plus haute demande plus de mémoire.
 - **Mode économie de mémoire** (coché) : nécessaire sur L4 et T4.
@@ -69,7 +69,7 @@ Ils peuvent rester tels quels.
 
 Chaque piste porte une indication de niveau : **piste principale**, **présente**, **faible** ou **quasi silencieuse**. Elle mesure le volume, pas la qualité. Une piste faible ne contient souvent que des restes d'autres instruments.
 
-L'écoute dans la page se fait en MP3. Le format des fichiers à télécharger se choisit ensuite.
+L'écoute dans la page, original compris, se fait en MP3. Le format des fichiers à télécharger se choisit ensuite.
 
 ## Télécharger
 
@@ -80,7 +80,7 @@ L'écoute dans la page se fait en MP3. Le format des fichiers à télécharger s
 
 Trois cases complètent ce choix :
 
-- **Éviter la saturation** : baisse le volume d'une piste trop forte. À décocher pour conserver l'équilibre exact entre les pistes.
+- **Éviter la saturation** : baisse le volume d'une piste trop forte. À décocher seulement en WAV 32-bit Float, pour conserver l'équilibre exact entre les pistes : les autres formats couperaient les sons trop forts.
 - **Laisser de côté les pistes quasi silencieuses** : n'exporte pas les pistes vides.
 - **Créer aussi une archive ZIP** : un seul fichier à télécharger pour toutes les pistes.
 
@@ -103,6 +103,7 @@ Le mix est fourni en WAV 24-bit.
 - **« Mémoire du GPU insuffisante »** : choisir DeFormer-S et garder le mode économie de mémoire.
 - **« Passage trop long pour la mémoire »** : traiter un extrait avec **Début** et **Fin**, ou demander moins de pistes.
 - **« Google Drive n'est pas connecté »** : télécharger les fichiers, ou cocher `connecter_google_drive` et relancer la cellule.
-- **La page a été rechargée** : le morceau, le calcul en cours et les pistes réapparaissent. Les réglages reviennent à leur valeur de départ.
+- **La page a été rechargée** : le morceau, le calcul en cours, les pistes et les fichiers préparés réapparaissent. Les réglages reviennent à leur valeur de départ.
+- **« Colab n'a pas donné l'adresse de l'atelier »** : garder l'onglet ouvert et relancer la cellule.
 - **« Un calcul est déjà en cours »** : attendre la fin, ou cliquer sur **Arrêter le calcul**.
 - **La page ne répond plus après une longue pause** : Colab a pu fermer la session. Relancer la cellule avec **▶** et déposer de nouveau le morceau.
