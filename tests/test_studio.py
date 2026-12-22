@@ -1426,3 +1426,73 @@ def test_le_clavier_suit_la_remise_a_blanc(studio):
     ids = {c.elem_id for c in studio.g["demo"].blocks.values() if getattr(c, "elem_id", None)}
     wanted = set(re.findall(r'getElementById\("([^"]+)"\)', " ".join(map(str, scripts))))
     assert wanted == {"remise-a-blanc", "remise-oui"} and wanted <= ids
+
+
+# --- Correctifs complémentaires (bornes d'extrait, dépôt en cours de calcul, garde-fous) ---
+
+
+def test_un_nouveau_depot_remet_debut_et_fin_a_zero_et_verrouille_le_bouton_invalide(studio):
+    g = studio.g
+    bounds = [g["start_num"]._id, g["end_num"]._id]
+    for event_name in ("upload", "clear"):
+        wired = [f for f in g["demo"].fns.values() if (g["upload_file"]._id, event_name) in f.targets]
+        reset_bounds = next(f for f in wired if [c._id for c in f.outputs] == bounds)
+        assert reset_bounds.fn() == (0, 0)
+
+    # Si l'extrait demandé dépasse la durée du morceau, le bouton principal est désactivé.
+    bad_upload = upload(studio, tone(studio.tmp / "court.wav", seconds=2), start=120, end=150)
+    assert bad_upload[3]["interactive"] is False
+
+    # Après chargement valide, vider la sélection sur mesure ou saisir des bornes inversées désactive le bouton,
+    # puis revenir à un réglage valide le réactive.
+    good_upload = upload(studio, tone(studio.tmp / "court.wav", seconds=3), start=0, end=0)
+    assert good_upload[3]["interactive"] is True
+    _, _, btn = g["on_preset_change"]("Choisir mes instruments sur mesure", [], MODEL, 0.5, 0, 0)
+    assert btn["interactive"] is False
+    _, btn_bad_end = g["update_estimate"](ISOLATE, [], MODEL, 0.5, 2, 1)
+    assert btn_bad_end["interactive"] is False
+    _, btn_ok = g["update_estimate"](ISOLATE, [], MODEL, 0.5, 0, 2)
+    assert btn_ok["interactive"] is True
+
+
+def test_depot_pendant_un_calcul_precise_le_morceau_termine(studio):
+    upload(studio, tone(studio.tmp / "premier.wav"))
+    real = studio.g["separate_low_vram"]
+
+    def swap(*args, **kwargs):
+        upload(studio, tone(studio.tmp / "second.wav"))
+        return real(*args, **kwargs)
+
+    studio.g["separate_low_vram"] = swap
+    separate(studio)
+    text = studio.g["JOB"]["text"]
+    assert "Terminé" in text and "premier" in text and "nouveau fichier" in text
+
+
+@pytest.mark.parametrize(
+    "bad_tensor",
+    [
+        torch.zeros((2, 0)),
+        torch.tensor([[0.2, float("nan")]]),
+        torch.tensor([[0.2, float("inf")]]),
+    ],
+)
+def test_enregistrer_une_piste_vide_ou_invalide_est_refuse(studio, bad_tensor):
+    with pytest.raises(studio.g["gr"].Error, match="invalide|vide"):
+        studio.g["save_track_file"](studio.tmp / "out", "piste", bad_tensor, 44100, "WAV_24", True)
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "https://huggingface.co/facebook/DeFormer",
+        "https://huggingface.co/facebook/DeFormer/blob/main/README.md",
+        "https://huggingface.co/facebook/../autre/modele.pt",
+    ],
+)
+def test_adresse_hugging_face_sans_fichier_pt_refusee(studio, bad_url):
+    scope = real_ensure_model(studio)
+    scope["load_model"] = lambda *_a, **_k: pytest.fail("chargé malgré tout")
+    with pytest.raises(studio.g["gr"].Error, match="Modèle personnalisé"):
+        scope["ensure_model"](MODEL, bad_url, True)
+
