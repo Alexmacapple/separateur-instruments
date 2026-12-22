@@ -34,7 +34,7 @@ Ces choix se font au-dessus de l'atelier, avant de cliquer sur **▶**. Pour en 
 
 - **modele_au_demarrage** : modèle préparé au lancement. On peut en changer ensuite dans l'atelier.
 - **connecter_google_drive** : à cocher pour enregistrer ses pistes dans son Drive. Google demande une autorisation d'accès au Drive.
-- **partager_par_lien_public** : crée une adresse et un mot de passe pour ouvrir l'atelier à quelqu'un. Tous les invités voient les mêmes pistes. Le Drive et le modèle personnalisé sont alors désactivés.
+- **partager_par_lien_public** : crée une adresse et un mot de passe pour ouvrir l'atelier à quelqu'un. Tous les invités voient les mêmes pistes. Le Drive et le modèle personnalisé sont alors désactivés, même si **connecter_google_drive** est coché. Pour couper le lien, décocher la case et relancer la cellule.
 
 ## Choisir un objectif
 
@@ -100,5 +100,6 @@ Le mix est fourni en WAV 24-bit.
 
 - **« Mémoire du GPU insuffisante »** : choisir DeFormer-S et garder le mode économie de mémoire.
 - **« Google Drive n'est pas connecté »** : télécharger les fichiers, ou cocher `connecter_google_drive` et relancer la cellule.
+- **La page a été rechargée** : le morceau, le calcul en cours et les pistes réapparaissent. Les réglages reviennent à leur valeur de départ.
 - **« Un calcul est déjà en cours »** : attendre la fin, ou cliquer sur **Arrêter le calcul**.
 - **La page ne répond plus après une longue pause** : Colab a pu fermer la session. Relancer la cellule avec **▶** et déposer de nouveau le morceau.

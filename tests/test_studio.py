@@ -5,12 +5,15 @@ aux poids aléatoires. Ces tests ne prouvent ni la qualité audio, ni la vitesse
 ni la tenue en VRAM : ces points se mesurent dans Colab.
 """
 
+import asyncio
+import hashlib
 import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -411,7 +414,6 @@ def test_les_fichiers_sont_servis_a_l_adresse_du_proxy_colab(studio):
     finally:
         del sys.modules["google.colab.output"]
     assert get_root_url(request, "/", root) == proxy.rstrip("/")
-    assert re.search(r'"root_path": colab_root_path\(', cell_source())
 
 
 def test_remettre_a_blanc_efface_le_travail_mais_pas_le_drive(studio):
@@ -572,11 +574,12 @@ def test_modele_personnalise_refuse_hors_hugging_face_et_fichiers_pt(studio, cus
         scope["ensure_model"](MODEL, custom, True)
 
 
-def test_modele_personnalise_valide_est_charge(studio, tiny_model):
+def test_modele_personnalise_valide_est_charge(studio, tiny_model, monkeypatch):
     path = studio.tmp / "mon.pt"
     path.write_bytes(b"x")
     scope, loaded = real_ensure_model(studio), []
     scope["load_model"] = lambda p, **_k: loaded.append(str(p)) or tiny_model
+    monkeypatch.setattr(torch.hub, "download_url_to_file", lambda _url, dst, **_k: Path(dst).write_bytes(b"x"))
     for custom in (str(path), "https://huggingface.co/moi/m/resolve/main/m.pt?download=true"):
         assert scope["ensure_model"](MODEL, custom, True)[0] is tiny_model
     assert len(loaded) == 2
@@ -638,3 +641,301 @@ def test_ni_telemetrie_ni_police_distante_ni_theme_sombre(studio):
 )
 def test_durees_lisibles(studio, seconds, expected):
     assert studio.g["format_duration"](seconds) == expected
+
+
+# --- Constats de l'audit du 22 décembre 2026 --------------------------------------------
+
+
+def restored(s):
+    """Ce que reçoit une page rechargée, par nom de composant."""
+    demo = s.g["demo"]
+    load = [f for f in demo.fns.values() if any(t[1] == "load" for t in f.targets)]
+    assert len(load) == 1, "aucun chargement de page prévu"
+    return dict(zip([c._id for c in load[0].outputs], delivered(s, load[0], load[0].fn()), strict=True))
+
+
+def delivered(s, wired, values):
+    """Passe par Gradio, qui retire les valeurs des réponses qu'on lui rend."""
+    return asyncio.run(s.g["demo"].postprocess_data(wired, list(values), None))
+
+
+def by_name(s, name):
+    return next(f for f in s.g["demo"].fns.values() if f.api_name == name)
+
+
+def test_page_rechargee_retrouve_le_morceau_et_les_pistes(studio):
+    delivered(studio, by_name(studio, "on_file_uploaded"), upload(studio, tone(studio.tmp / "a.wav")))
+    start_and_wait(studio)
+    delivered(studio, by_name(studio, "poll_job"), studio.g["poll_job"]())
+    for _ in range(2):  # deux rechargements, ou deux invités
+        page, g = restored(studio), studio.g
+        assert page[g["results_group"]._id]["visible"] is True
+        assert Path(page[g["track_audios"][0]._id]["value"]["path"]).exists()
+        assert Path(page[g["orig_player"]._id]["value"]["path"]).exists()
+        assert "a.wav" in page[g["file_summary"]._id]
+        assert page[g["run_btn"]._id]["interactive"] is True
+        assert page[g["run_btn"]._id]["value"] == "Séparer mon morceau"
+
+
+def test_page_rechargee_pendant_un_calcul_reprend_le_suivi(studio):
+    studio.g["JOB"].update(text="Fenêtre 3/9", running=True)
+    page = restored(studio)
+    assert page[studio.g["run_status"]._id] == "Fenêtre 3/9"
+    assert page[studio.g["progress_timer"]._id]["active"] is True
+
+
+def test_page_rechargee_garde_les_pistes_apres_un_calcul_echoue(studio):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    start_and_wait(studio)
+
+    def broken(*_a):
+        raise OSError
+
+    studio.g["ensure_model"] = broken
+    start_and_wait(studio)
+    assert restored(studio)[studio.g["results_group"]._id]["visible"] is True
+
+
+def test_un_nouveau_depot_ne_laisse_pas_reapparaitre_les_anciennes_pistes(studio):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    start_and_wait(studio)
+    upload(studio, tone(studio.tmp / "b.wav"))
+    group = studio.g["results_group"]._id
+    assert "visible" not in restored(studio)[group] or not restored(studio)[group]["visible"]
+    assert "visible" not in studio.g["poll_job"]()[3]
+
+
+def test_arret_demande_des_le_lancement_est_respecte(studio):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    g = studio.g
+    g["start_separation"](ISOLATE, [], MODEL, "", True, 0.5, 1, True, "float32", 0, 0)
+    g["request_stop"]()
+    deadline = time.time() + 20
+    while g["JOB"]["running"] and time.time() < deadline:
+        time.sleep(0.05)
+    assert "arrêté" in g["JOB"]["text"] and not g["STUDIO_STATE"]["tracks"]
+
+
+def test_relancer_la_cellule_arrete_le_calcul_et_coupe_le_lien_public(studio):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    g, order = studio.g, []
+    entered = threading.Event()
+
+    def endless(*_a, progress_cb, **_k):
+        entered.set()
+        for _ in range(400):
+            time.sleep(0.05)
+            progress_cb(0.1)
+
+    g["separate_low_vram"] = endless
+    g["start_separation"](ISOLATE, [], MODEL, "", True, 0.5, 1, True, "float32", 0, 0)
+    assert entered.wait(10)
+    g["close_public_links"] = lambda: order.append("coupé")
+    head = cell_source().split("import contextlib")[0]
+    exec_scope = {k: v for k, v in g.items() if not k.startswith("__")}
+    load_source(head, studio.tmp / "relance.py", exec_scope)
+    assert order == ["coupé"]
+    assert not g["JOB"]["running"] and "arrêté" in g["JOB"]["text"]
+
+
+def test_un_depot_lent_ne_remplace_pas_le_dernier(studio):
+    big, small = tone(studio.tmp / "gros.wav"), tone(studio.tmp / "petit.wav")
+    real_run = subprocess.run
+
+    def slow(cmd, *args, **kwargs):
+        if cmd[0] == "ffmpeg" and big in cmd:
+            studio.g["subprocess"].run = real_run
+            upload(studio, small)
+        return real_run(cmd, *args, **kwargs)
+
+    studio.g["subprocess"] = types.SimpleNamespace(
+        run=slow, CalledProcessError=subprocess.CalledProcessError
+    )
+    late = upload(studio, big)
+    assert studio.g["STUDIO_STATE"]["source_label"] == "petit"
+    assert not isinstance(late[0], str)
+
+
+def test_une_liste_de_lecture_ne_lit_pas_un_autre_fichier(studio):
+    secret = tone(studio.drive / "prive.mp3", seconds=3)
+    playlist = studio.tmp / "piege.m3u8"
+    playlist.write_text(f"#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXTINF:3,\n{secret}\n#EXT-X-ENDLIST\n")
+    for name in ("piege.m3u8", "piege.mp3"):
+        summary = upload(studio, str(playlist.rename(studio.tmp / name)))[0]
+        playlist = studio.tmp / name
+        assert "Fichier prêt" not in summary
+    assert studio.g["STUDIO_STATE"]["source_wav"] is None
+
+
+@pytest.mark.parametrize("ext", ["mp3", "wav", "flac", "m4a", "ogg", "opus", "aiff", "mp4", "mov", "mkv", "webm", "wma", "aac", "avi"])
+def test_formats_annonces_acceptes(studio, ext):
+    codec = ["-c:a", "libopus"] if ext == "webm" else []
+    path = studio.tmp / f"son.{ext}"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=1:sample_rate=48000", "-ac", "2", *codec, str(path)],
+        check=True,
+    )
+    assert "Fichier prêt" in upload(studio, str(path))[0]
+
+
+def test_modele_abime_est_telecharge_de_nouveau(studio, tiny_model):
+    scope, calls = real_ensure_model(studio), []
+    good, bad = studio.tmp / "bon.pt", studio.tmp / "abime.pt"
+
+    def download(_repo, name, revision, force_download=False):
+        calls.append(force_download)
+        return str(good if force_download else bad)
+
+    def verify(path, _name):
+        if path == bad:
+            raise studio.g["gr"].Error("corrompu")
+        return "vérifiée"
+
+    scope.update(hf_hub_download=download, verify_sha256=verify, load_model=lambda p, **_k: tiny_model if p == str(good) else None)
+    assert scope["ensure_model"](MODEL, "", True)[0] is tiny_model
+    assert calls == [False, True]
+
+
+def test_deux_modeles_de_meme_nom_ne_sont_pas_confondus(studio, tiny_model, monkeypatch):
+    scope, loaded = real_ensure_model(studio), []
+    monkeypatch.setattr(torch.hub, "download_url_to_file", lambda url, dst, **_k: Path(dst).write_text(url))
+    scope["load_model"] = lambda p, **_k: loaded.append(Path(p).read_text()) or tiny_model
+    urls = [f"https://huggingface.co/{who}/m/resolve/main/model.pt" for who in ("alice", "bob")]
+    for url in urls:
+        scope["ensure_model"](MODEL, url, True)
+    assert loaded == urls
+
+
+def test_ecoute_impossible_garde_les_pistes_affichees(studio):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    separate(studio)
+    played = next((studio.tmp / "content/deformer_studio").glob("ecoute_*/*.mp3"))
+
+    def full(*_a, **_k):
+        raise OSError("disque plein")
+
+    studio.g["save_tracks"] = full
+    with pytest.raises(OSError, match="disque"):
+        separate(studio, "Isoler la voix")
+    assert list(studio.g["STUDIO_STATE"]["tracks"]) == ["ac_guitar"] and played.exists()
+
+
+@pytest.mark.parametrize("public", [True, False])
+def test_demarrage_mot_de_passe_en_public_seulement(studio, monkeypatch, public):
+    launched = {}
+    monkeypatch.setattr(studio.g["gr"].Blocks, "launch", lambda _self, **kwargs: launched.update(kwargs))
+    output = types.ModuleType("google.colab.output")
+    output.eval_js = lambda *_a, **_k: "https://proxy.exemple/"
+    monkeypatch.setitem(sys.modules, "google.colab.output", output)
+    page = types.ModuleType("IPython.display")
+    page.HTML, page.display = str, lambda _html: None
+    monkeypatch.setitem(sys.modules, "IPython", types.ModuleType("IPython"))
+    monkeypatch.setitem(sys.modules, "IPython.display", page)
+    source = cell_source().replace("autoriser_cpu = False", "autoriser_cpu = True")
+    source = source.replace("/content/", f"{studio.tmp}/content/")
+    source = source.replace("partager_par_lien_public = False", f"partager_par_lien_public = {public}")
+    source = source.replace('ensure_model(modele_au_demarrage, "", True)', "pass")
+    # Le lancement passe par la signature réelle de Gradio, que le remplaçant ne porte pas.
+    source = source.replace("inspect.signature(demo.launch).parameters", '{"theme": 1, "css": 1}')
+    load_source(source, studio.tmp / "demarrage.py")
+    assert launched["share"] is public
+    assert launched["root_path"] == (None if public else "https://proxy.exemple")
+    if public:
+        user, password = launched["auth"]
+        assert user == "studio" and len(password) >= 12
+    else:
+        assert "auth" not in launched
+
+
+def test_nom_tres_long_et_son_vide(studio):
+    summary = upload(studio, tone(studio.tmp / f"{'é' * 110}.wav"))[0]
+    assert "Fichier prêt" in summary
+    separate(studio)
+    assert "Mix prêt" in studio.g["run_custom_mix"]("Additionner les pistes sélectionnées", ["Guitare acoustique / Ukulélé"], "b" * 300)[0]
+    empty = studio.tmp / "vide.wav"
+    sf.write(empty, torch.zeros(0, 2).numpy(), 44100)
+    assert "Fichier prêt" not in upload(studio, str(empty))[0]
+
+
+def test_mp3_a_320_kbps_meme_pour_une_source_basse_frequence(studio):
+    upload(studio, tone(studio.tmp / "memo.wav", sr=16000, seconds=2))
+    separate(studio)
+    files, _ = studio.g["run_export"](MP3, True, False, False)
+    rate = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=bit_rate", "-of", "csv=p=0", files["value"][0]],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    assert int(rate) == 320000
+
+
+def test_empreinte_differente_refusee(studio):
+    model, sums = studio.tmp / "m.pt", studio.tmp / "checksums.sha256"
+    model.write_bytes(b"poids")
+    studio.g["hf_hub_download"] = lambda *_a, **_k: str(sums)
+    sums.write_text(f"{hashlib.sha256(b'poids').hexdigest()}  m.pt")
+    assert "vérifiée" in studio.g["verify_sha256"](model, "m.pt")
+    model.write_bytes(b"autre")
+    with pytest.raises(studio.g["gr"].Error, match="corrompu"):
+        studio.g["verify_sha256"](model, "m.pt")
+
+
+def test_cases_d_export_changent_les_fichiers(studio):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    loud, silent = torch.full((2, 44100), 2.0), torch.zeros(2, 44100)
+    studio.g["separate_low_vram"] = lambda *_a, **_k: {"vocals": loud, "bass": silent}
+    studio.g["run_separation"]("Choisir mes instruments sur mesure", ["Voix", "Basse"], MODEL, "", True, 0.5, 1, True, "float32", 0, 0)
+    raw = next(f for f in studio.g["EXPORT_FORMATS"] if "32-bit" in f)
+
+    def export(clip, active):
+        files = studio.g["run_export"](raw, clip, active, False)[0]["value"]
+        return [sf.read(f)[0].max() for f in files]
+
+    assert export(True, True) == pytest.approx([0.99])
+    assert export(False, True) == pytest.approx([2.0])
+    assert len(export(True, False)) == 2
+
+
+def test_frequence_demandee_est_appliquee(studio):
+    upload(studio, tone(studio.tmp / "a.wav"), sr_mode="48000 Hz")
+    assert sf.info(studio.g["STUDIO_STATE"]["source_wav"]).samplerate == 48000
+
+
+def test_deux_lancements_simultanes_un_seul_calcul(studio):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    g, gate, answers = studio.g, threading.Barrier(2), []
+
+    class SlowJob(dict):
+        def __getitem__(self, key):
+            value = super().__getitem__(key)
+            if key == "running" and not value:
+                time.sleep(0.1)  # laisse à l'autre clic le temps de lire la même réponse
+            return value
+
+    g["JOB"] = SlowJob(g["JOB"])
+    g["run_separation"] = lambda *_a: None
+
+    def click():
+        gate.wait()
+        try:
+            g["start_separation"]()
+            answers.append("lancé")
+        except g["gr"].Error:
+            answers.append("refusé")
+
+    clicks = [threading.Thread(target=click) for _ in range(2)]
+    for c in clicks:
+        c.start()
+    for c in clicks:
+        c.join()
+    assert sorted(answers) == ["lancé", "refusé"]
+
+
+def test_un_depot_efface_le_message_de_remise_a_blanc(studio):
+    status = studio.g["reset_status"]._id
+    wired = [f for f in studio.g["demo"].fns.values() if (studio.g["upload_file"]._id, "upload") in f.targets]
+    assert any([c._id for c in f.outputs] == [status] and f.fn() == "" for f in wired)
+
+
+def test_l_en_tete_n_annonce_pas_de_gpu_sur_processeur(studio):
+    page = str(studio.g["demo"].config["components"])
+    assert "Accélération GPU" not in page and "CPU (mode lent)" in page

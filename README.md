@@ -11,7 +11,7 @@ Il faut un compte Google. Rien ne s'installe sur l'ordinateur.
 1. Dans ce dépôt, ouvrir `separateur-instruments-et-voix.ipynb`, puis cliquer sur **Download raw file** (l'icône de téléchargement, en haut à droite du fichier).
 2. Ouvrir [Google Colab](https://colab.research.google.com/) et se connecter avec son compte Google.
 3. Choisir **Fichier → Importer le notebook**, puis déposer le fichier téléchargé. Colab en garde une copie dans Google Drive : cette étape ne se fait qu'une fois.
-4. Choisir **Exécution → Modifier le type d'exécution**, puis **L4** (conseillé, en principe réservé aux comptes payants) ou **T4** (plus lent). Enregistrer.
+4. Choisir **Exécution → Modifier le type d'exécution**, puis **T4** (compte gratuit) ou **L4** (plus rapide, en principe réservé aux comptes payants). Enregistrer.
 
 ## Séparer un morceau
 
@@ -62,7 +62,7 @@ Ne jamais écrire la clé dans le notebook ni la transmettre : chacun crée la s
 
 - Non essayés : enregistrement dans un vrai Google Drive, carte A100, compte Colab gratuit, bouton de remise à blanc dans Colab même.
 - La qualité des pistes n'a pas été évaluée à l'écoute.
-- Avec `partager_par_lien_public`, les invités partagent le même atelier et voient les mêmes pistes.
+- Avec `partager_par_lien_public`, les invités partagent le même atelier et voient les mêmes pistes. Une page déjà ouverte doit être rechargée pour afficher un calcul lancé par quelqu'un d'autre.
 
 ## Tests
 
@@ -74,6 +74,8 @@ python3.12 -m venv .venv
 .venv/bin/python -m pytest tests
 ```
 
-## Licence du modèle
+## Licence
 
-DeFormer est sous licence CC BY-NC 4.0 : usage non commercial uniquement, avec attribution. Les poids sont téléchargés depuis Hugging Face et ne sont pas versionnés ici.
+Le contenu de ce dépôt est sous licence [CC BY-NC 4.0](LICENSE) : réutilisation et modification permises, avec attribution et sans usage commercial.
+
+Le modèle DeFormer, de Meta, est sous la même licence. Les poids sont téléchargés depuis Hugging Face et ne sont pas versionnés ici. La fonction `separate_low_vram` du notebook est adaptée du code de DeFormer (© Meta, même licence), modifié pour calculer piste par piste.
