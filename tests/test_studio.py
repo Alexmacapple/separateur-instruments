@@ -932,10 +932,15 @@ def test_deux_lancements_simultanes_un_seul_calcul(studio):
     assert sorted(answers) == ["lancé", "refusé"]
 
 
-def test_un_depot_efface_le_message_de_remise_a_blanc(studio):
-    status = studio.g["reset_status"]._id
-    wired = [f for f in studio.g["demo"].fns.values() if (studio.g["upload_file"]._id, "upload") in f.targets]
-    assert any([c._id for c in f.outputs] == [status] and f.fn() == "" for f in wired)
+def test_un_depot_efface_les_messages_du_morceau_precedent(studio):
+    g = studio.g
+    expected = [g["reset_status"]._id, g["run_status"]._id]
+    wired = [f for f in g["demo"].fns.values() if (g["upload_file"]._id, "upload") in f.targets]
+    clear = next(f for f in wired if [c._id for c in f.outputs] == expected)
+    g["JOB"].update(text="Terminé", running=False)
+    assert clear.fn() == ("", "")
+    g["JOB"].update(text="Fenêtre 3/9", running=True)
+    assert clear.fn() == ("", "Fenêtre 3/9")  # un calcul en cours reste suivi
 
 
 def test_l_en_tete_n_annonce_pas_de_gpu_sur_processeur(studio):
@@ -1100,3 +1105,14 @@ def test_fichier_qui_bloque_la_lecture_est_abandonne(studio, tool):
 def test_aucun_texte_lu_comme_une_formule(studio):
     texts = [c for c in studio.g["demo"].blocks.values() if type(c).__name__ == "Markdown"]
     assert texts and all(c.latex_delimiters == [] for c in texts)
+
+
+def test_autorisation_drive_refusee_n_empeche_pas_l_atelier(studio, capsys):
+    def refused(*_a, **_k):
+        raise RuntimeError("credential propagation was unsuccessful")
+
+    studio.drive.rmdir()
+    sys.modules["google.colab"].drive.mount = refused
+    studio.g["mount_drive"]()
+    text = capsys.readouterr().out
+    assert "Google Drive n'est pas connecté" in text and "relancez la cellule" in text

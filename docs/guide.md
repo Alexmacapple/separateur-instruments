@@ -33,7 +33,7 @@ Si un instrument manque dans sa piste, il a pu être rangé dans une famille voi
 Ces choix se font au-dessus de l'atelier, avant de cliquer sur **▶**. Pour en changer, il faut relancer la cellule : les pistes affichées sont alors perdues.
 
 - **modele_au_demarrage** : modèle préparé au lancement. On peut en changer ensuite dans l'atelier.
-- **connecter_google_drive** : à cocher pour enregistrer ses pistes dans son Drive. Google demande une autorisation d'accès au Drive.
+- **connecter_google_drive** : à cocher pour enregistrer ses pistes dans son Drive. Google demande une autorisation d'accès au Drive. Si elle est refusée, l'atelier s'ouvre quand même, sans l'enregistrement dans le Drive.
 - **partager_par_lien_public** : crée une adresse et un mot de passe pour ouvrir l'atelier à quelqu'un. Tous les invités voient les mêmes pistes. Le Drive et le modèle personnalisé sont alors désactivés, même si **connecter_google_drive** est coché. Pour couper le lien, décocher la case et relancer la cellule.
 
 ## Choisir un objectif
