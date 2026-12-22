@@ -2,6 +2,8 @@
 
 Notebook Google Colab pour isoler un instrument ou la voix d'un morceau, créer un playback ou obtenir 12 pistes séparées. Il utilise le modèle [DeFormer](https://github.com/facebookresearch/DeFormer) de Meta.
 
+**[Guide des options et du fonctionnement](docs/guide.md)** : objectifs, modèles, réglages, formats et problèmes courants.
+
 ## Installer le notebook dans Google Colab
 
 Il faut un compte Google. Rien ne s'installe sur l'ordinateur.
