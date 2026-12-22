@@ -60,7 +60,9 @@ Ne jamais écrire la clé dans le notebook ni la transmettre : chacun crée la s
 
 ## Limites connues
 
+- Essayé dans Colab avec une carte T4 et 12,7 Go de mémoire : 12 pistes d'un morceau de 4 min en 9 min, export, rechargement de la page et lien public.
 - Non essayés : enregistrement dans un vrai Google Drive, carte A100, compte Colab gratuit, bouton de remise à blanc dans Colab même.
+- Un fichier déposé peut durer 3 heures au plus. Si le passage à traiter dépasse la mémoire de la machine, l'atelier propose d'en choisir un extrait.
 - La qualité des pistes n'a pas été évaluée à l'écoute.
 - Avec `partager_par_lien_public`, les invités partagent le même atelier et voient les mêmes pistes. Une page déjà ouverte doit être rechargée pour afficher un calcul lancé par quelqu'un d'autre.
 

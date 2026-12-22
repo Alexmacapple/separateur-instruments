@@ -163,7 +163,7 @@ def test_fichier_illisible_message_francais_et_ancien_morceau_oublie(studio):
         return real_run(cmd, *args, **kwargs)
 
     studio.g["subprocess"] = types.SimpleNamespace(
-        run=broken, CalledProcessError=subprocess.CalledProcessError
+        run=broken, CalledProcessError=subprocess.CalledProcessError, TimeoutExpired=subprocess.TimeoutExpired
     )
     summary = upload(studio, other)[0]
     assert "b.wav" in summary and "CalledProcessError" not in summary
@@ -222,7 +222,7 @@ def test_nom_de_mix_avec_barre_oblique(studio):
         "Additionner les pistes sélectionnées", [label], "../essai/1"
     )
     path = Path(result[1]["value"])
-    assert path.exists() and path.parent.name == "mixes"
+    assert path.exists() and path.parent.parent == studio.tmp / "content/deformer_studio/exports"
 
 
 def test_valeurs_invalides_signalees(studio):
@@ -324,7 +324,7 @@ def test_le_message_d_erreur_arrive_dans_la_page(studio, name, args, expected):
 
 def start_and_wait(s, on_poll=lambda text: None):
     s.g["start_separation"](ISOLATE, [], MODEL, "", True, 0.5, 1, True, "float32", 0, 0)
-    for _ in range(600):
+    for _ in range(3000):
         text, timer, stop, *updates = s.g["poll_job"]()
         assert stop.visible is timer.active  # bouton d'arrêt présent seulement pendant un calcul
         on_poll(text)
@@ -383,7 +383,7 @@ def test_la_page_servie_se_declare_en_francais(studio):
     assert re.search(r'<html\s+lang="fr"', html)
     assert "DeFormer Studio" in html and html.rstrip().endswith("</html>")
     # Le proxy de Colab perd parfois un fichier : la page doit alors se recharger au lieu de rester blanche.
-    assert html.count("essai=") == 1 and html.index("essai=") < html.index("</head>")
+    assert html.count('set("essai"') == 1 and html.index('set("essai"') < html.index("</head>")
     assert '"app_kwargs": APP_KWARGS' in cell_source()
 
 
@@ -749,7 +749,7 @@ def test_un_depot_lent_ne_remplace_pas_le_dernier(studio):
         return real_run(cmd, *args, **kwargs)
 
     studio.g["subprocess"] = types.SimpleNamespace(
-        run=slow, CalledProcessError=subprocess.CalledProcessError
+        run=slow, CalledProcessError=subprocess.CalledProcessError, TimeoutExpired=subprocess.TimeoutExpired
     )
     late = upload(studio, big)
     assert studio.g["STUDIO_STATE"]["source_label"] == "petit"
@@ -839,6 +839,8 @@ def test_demarrage_mot_de_passe_en_public_seulement(studio, monkeypatch, public)
     source = source.replace("inspect.signature(demo.launch).parameters", '{"theme": 1, "css": 1}')
     load_source(source, studio.tmp / "demarrage.py")
     assert launched["share"] is public
+    assert launched["run_history"] is False and launched["max_file_size"]
+    assert launched["allowed_paths"] == [f"{studio.tmp}/content/deformer_studio"]
     assert launched["root_path"] == (None if public else "https://proxy.exemple")
     if public:
         user, password = launched["auth"]
@@ -939,3 +941,162 @@ def test_un_depot_efface_le_message_de_remise_a_blanc(studio):
 def test_l_en_tete_n_annonce_pas_de_gpu_sur_processeur(studio):
     page = str(studio.g["demo"].config["components"])
     assert "Accélération GPU" not in page and "CPU (mode lent)" in page
+
+
+def test_arret_et_progression_sans_le_mode_economie(studio):
+    upload(studio, tone(studio.tmp / "a.wav", seconds=40))
+    g, seen = studio.g, []
+    g["start_separation"](ISOLATE, [], MODEL, "", True, 0.5, 1, False, "auto", 0, 0)
+    deadline = time.time() + 30
+    while g["JOB"]["running"] and time.time() < deadline:
+        seen.append(g["JOB"]["text"])
+        if "Fenêtre" in seen[-1]:
+            g["request_stop"]()
+        time.sleep(0.01)
+    assert any("Fenêtre" in t for t in seen)
+    assert "arrêté" in g["JOB"]["text"] and not g["STUDIO_STATE"]["tracks"]
+
+
+def test_morceau_trop_long_pour_la_memoire_propose_un_extrait(studio):
+    upload(studio, tone(studio.tmp / "a.wav", seconds=20))
+    studio.g["free_memory"] = lambda: 30_000_000
+    studio.g["ensure_model"] = lambda *_a: pytest.fail("modèle préparé pour rien")
+    with pytest.raises(studio.g["gr"].Error, match="Début et Fin"):
+        separate(studio, ALL_STEMS)
+
+
+def test_un_extrait_court_d_un_morceau_long_reste_possible(studio):
+    upload(studio, tone(studio.tmp / "a.wav", seconds=60))
+    studio.g["free_memory"] = lambda: 30_000_000
+    separate(studio, start=10, end=12)
+    assert studio.g["STUDIO_STATE"]["orig_tensor"].untyped_storage().nbytes() == 2 * 44100 * 2 * 4
+
+
+def test_fichier_de_plus_de_trois_heures_refuse(studio):
+    studio.g["MAX_SOURCE_SECONDS"] = 2
+    assert "trop long" in upload(studio, tone(studio.tmp / "a.wav", seconds=5))[0]
+    assert studio.g["STUDIO_STATE"]["source_wav"] is None
+    assert "Fichier prêt" in upload(studio, tone(studio.tmp / "b.wav", seconds=1))[0]
+
+
+def test_un_nouveau_depot_efface_les_anciens_fichiers(studio):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    separate(studio)
+    studio.g["run_export"](MP3, True, False, False)
+    work = studio.tmp / "content/deformer_studio"
+    recent = work / "cache/depot-recent/c.wav"
+    recent.parent.mkdir(parents=True)
+    recent.write_bytes(b"x")
+    old = [d for d in (*(work / "uploads").iterdir(), *(work / "exports").iterdir())]
+    assert len(old) == 2
+    for d in old:
+        os.utime(d, (time.time() - 3600,) * 2)
+    upload(studio, tone(studio.tmp / "b.wav"))
+    assert not any(d.exists() for d in old) and recent.exists()
+    assert studio.g["STUDIO_STATE"]["source_wav"].exists()
+
+
+def test_un_depot_pendant_un_calcul_n_efface_rien(studio):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    used = studio.g["STUDIO_STATE"]["source_wav"]
+    os.utime(used.parent, (time.time() - 3600,) * 2)
+    studio.g["JOB"]["running"] = True
+    upload(studio, tone(studio.tmp / "b.wav"))
+    assert used.exists()
+
+
+def test_remise_a_blanc_refusee_pendant_un_export(studio):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    separate(studio)
+    real, seen = studio.g["save_tracks"], []
+
+    def during(*args, **kwargs):
+        with pytest.raises(studio.g["gr"].Error, match="en cours"):
+            studio.g["reset_workspace"]()
+        seen.append(True)
+        return real(*args, **kwargs)
+
+    studio.g["save_tracks"] = during
+    files, _ = studio.g["run_export"](MP3, True, False, False)
+    assert seen and Path(files["value"][0]).exists()
+    studio.g["reset_workspace"]()  # permise dès que l'export est fini
+    assert studio.g["STUDIO_STATE"]["source_wav"] is None
+
+
+def test_deux_mix_de_meme_nom_gardent_chacun_leur_fichier(studio):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    separate(studio)
+    mix = [studio.g["run_custom_mix"]("Additionner les pistes sélectionnées", ["Guitare acoustique / Ukulélé"], "x")[1]["value"] for _ in range(2)]
+    assert mix[0] != mix[1] and all(Path(m).exists() for m in mix)
+
+
+def test_enregistrement_drive_interrompu_ne_laisse_rien(studio):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    separate(studio)
+
+    def quota(out_dir, *_a, **_k):
+        (out_dir / "debut.mp3").write_bytes(b"x")
+        raise OSError("quota")
+
+    real, studio.g["save_tracks"] = studio.g["save_tracks"], quota
+    with pytest.raises(OSError, match="quota"):
+        studio.g["run_save_drive"](MP3, True, False, "Pistes")
+    assert list((studio.drive / "Pistes").iterdir()) == []
+    studio.g["save_tracks"] = real
+    assert "Copié" in studio.g["run_save_drive"](MP3, True, False, "Pistes")
+    assert len(audio_files(studio.drive)) == 1
+
+
+def test_modele_remplace_au_meme_chemin_est_recharge(studio, tiny_model):
+    path, loaded = studio.tmp / "mon.pt", []
+    scope = real_ensure_model(studio)
+    scope["load_model"] = lambda p, **_k: loaded.append(Path(p).read_bytes()) or tiny_model
+    for content in (b"un", b"un", b"deux"):
+        if not path.exists() or path.read_bytes() != content:
+            path.write_bytes(content)
+        scope["ensure_model"](MODEL, str(path), True)
+    assert loaded == [b"un", b"deux"]
+
+
+def test_modele_sans_la_piste_demandee_le_dit(studio, tiny_model):
+    upload(studio, tone(studio.tmp / "a.wav"))
+    poor = types.SimpleNamespace(cfg=types.SimpleNamespace(sources=["vocals"]))
+    studio.g["ensure_model"] = lambda *_a: (poor, "x", "")
+    with pytest.raises(studio.g["gr"].Error, match="ne sait pas extraire.*Guitare acoustique"):
+        separate(studio)
+
+
+def test_extrait_trop_court_dit_la_vraie_cause(studio):
+    with pytest.raises(ValueError, match="trop court"):
+        studio.g["resolve_extract"](180, 10, 10.05)
+    with pytest.raises(ValueError, match="ne dure que"):
+        studio.g["resolve_extract"](180, 200, 0)
+
+
+def test_erreur_au_depot_expliquee_dans_la_page(studio):
+    studio.g["probe_audio"] = lambda _p: 1 / 0
+    wired = by_name(studio, "on_file_uploaded")
+    result = wired.fn("x.wav", KEEP_SR, ISOLATE, [], MODEL, 0.5, 0, 0)
+    assert len(result) == len(wired.outputs) and "erreur inattendue" in result[0]
+
+
+@pytest.mark.parametrize("tool", ["ffprobe", "ffmpeg"])
+def test_fichier_qui_bloque_la_lecture_est_abandonne(studio, tool):
+    real = subprocess.run
+
+    def stuck(cmd, *args, timeout=None, **kwargs):
+        if cmd[0] != tool:
+            return real(cmd, *args, timeout=timeout, **kwargs)
+        assert timeout, f"{cmd[0]} sans délai maximal"
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    path = tone(studio.tmp / "a.wav")
+    studio.g["subprocess"] = types.SimpleNamespace(
+        run=stuck, CalledProcessError=subprocess.CalledProcessError, TimeoutExpired=subprocess.TimeoutExpired
+    )
+    assert "Fichier prêt" not in upload(studio, path)[0]
+
+
+def test_aucun_texte_lu_comme_une_formule(studio):
+    texts = [c for c in studio.g["demo"].blocks.values() if type(c).__name__ == "Markdown"]
+    assert texts and all(c.latex_delimiters == [] for c in texts)

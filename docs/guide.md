@@ -60,7 +60,7 @@ Ils peuvent rester tels quels.
 - **Fréquence d'échantillonnage** : celle du fichier d'office. À changer seulement si un logiciel exige 44 100 ou 48 000 Hz.
 - **Recouvrement des fenêtres** (`0,50`) : part commune à deux passages voisins. Plus bas, le calcul est plus rapide, mais les raccords peuvent s'entendre. À `0,75`, il dure environ deux fois plus longtemps.
 - **Fenêtres en parallèle** (`1`) : nombre de passages calculés ensemble. Une valeur plus haute demande plus de mémoire.
-- **Mode économie de mémoire** (coché) : nécessaire sur L4 et T4. Il affiche aussi la progression et permet d'arrêter le calcul.
+- **Mode économie de mémoire** (coché) : nécessaire sur L4 et T4.
 - **Précision de calcul** (`auto`) : adaptée à la carte. Choisir `float32`, plus lent, seulement si l'atelier signale un son invalide.
 - **Modèle personnalisé** : un fichier `.pt` compatible DeFormer. N'utiliser qu'un fichier de confiance.
 - **Vérifier l'empreinte SHA-256** (coché) : s'assure que le modèle téléchargé est complet et conforme à celui publié.
@@ -84,7 +84,9 @@ Trois cases complètent ce choix :
 - **Laisser de côté les pistes quasi silencieuses** : n'exporte pas les pistes vides.
 - **Créer aussi une archive ZIP** : un seul fichier à télécharger pour toutes les pistes.
 
-**Enregistrer dans mon Google Drive** crée un nouveau dossier à chaque fois et n'écrase rien.
+**Enregistrer dans mon Google Drive** crée un nouveau dossier à chaque fois et n'écrase rien. Vérifier que les fichiers sont dans le Drive avant de fermer la session : l'envoi peut prendre un moment.
+
+Déposer un nouveau morceau efface les pistes du précédent, puis ses fichiers après une dizaine de minutes : télécharger d'abord ce que l'on veut garder.
 
 ## Créer un mix
 
@@ -99,6 +101,7 @@ Le mix est fourni en WAV 24-bit.
 ## En cas de problème
 
 - **« Mémoire du GPU insuffisante »** : choisir DeFormer-S et garder le mode économie de mémoire.
+- **« Passage trop long pour la mémoire »** : traiter un extrait avec **Début** et **Fin**, ou demander moins de pistes.
 - **« Google Drive n'est pas connecté »** : télécharger les fichiers, ou cocher `connecter_google_drive` et relancer la cellule.
 - **La page a été rechargée** : le morceau, le calcul en cours et les pistes réapparaissent. Les réglages reviennent à leur valeur de départ.
 - **« Un calcul est déjà en cours »** : attendre la fin, ou cliquer sur **Arrêter le calcul**.
