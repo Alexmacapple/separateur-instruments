@@ -1,0 +1,15 @@
+.DS_Store
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# Poids du modèle et morceaux : jamais versionnés
+*.pt
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.mp4
+*.zip

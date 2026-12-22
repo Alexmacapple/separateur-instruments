@@ -1,0 +1,8 @@
+deformer @ git+https://github.com/facebookresearch/DeFormer.git@479901744958475bca09d0c1e52ae088752fb056
+gradio==6.33.1
+huggingface_hub==2.8.0
+numpy==2.5.5
+pytest==9.2.0
+soundfile==0.14.0
+torch==2.16.0
+torchaudio==2.11.1
