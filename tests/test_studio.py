@@ -1303,7 +1303,7 @@ def test_relance_ferme_l_ancien_atelier_puis_attend_ses_exports(studio, monkeypa
     lock = types.SimpleNamespace(acquire=lambda timeout: steps.append("export") or True, release=lambda: steps.append("libre"))
     old = {"gr": types.SimpleNamespace(close_all=lambda: steps.append("fermé")), "close_public_links": lambda: steps.append("lien"),
            "JOB": {"running": False}, "FILES_LOCK": lock}
-    exec(compile(header, "entete", "exec"), old)  # noqa: S102
+    load_source(header, studio.tmp / "entete.py", old)
     assert steps == ["lien", "fermé", "export", "libre"]
 
 
